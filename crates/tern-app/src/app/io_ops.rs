@@ -34,6 +34,67 @@ fn write_out(path: &str, bytes: Vec<u8>) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+fn export_hosts_keys(dir: &std::path::Path, mut payload: Payload) -> Result<String, String> {
+    #[derive(serde::Serialize)]
+    struct HostEntry {
+        #[serde(flatten)]
+        host: tern_core::Host,
+        group_name: Option<String>,
+        password: Option<String>,
+    }
+    let mut passwords: HashMap<_, _> = payload
+        .host_passwords
+        .into_iter()
+        .map(|p| (p.host_id, p.password))
+        .collect();
+    let groups: HashMap<_, _> = payload.groups.into_iter().map(|g| (g.id, g.name)).collect();
+    let hosts: Vec<_> = payload
+        .hosts
+        .into_iter()
+        .map(|host| HostEntry {
+            group_name: host.group_id.and_then(|id| groups.get(&id).cloned()),
+            password: passwords.remove(&host.id),
+            host,
+        })
+        .collect();
+    for key in &mut payload.ssh_keys {
+        if let Some(pem) = &mut key.private_key {
+            *pem = tern_ssh::keys::unencrypted_pem(pem, key.passphrase.as_deref())
+                .map_err(|e| format!("Cannot export key '{}': {e}", key.meta.label))?;
+        }
+    }
+    let hosts_json = serde_json::to_string_pretty(&hosts).map_err(|e| e.to_string())?;
+    let keys_json = serde_json::to_string_pretty(&payload.ssh_keys).map_err(|e| e.to_string())?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(dir)
+        .map_err(|e| format!("Cannot create new folder {}: {e}", dir.display()))?;
+    // Only remove files this export created if either write fails.
+    let mut created = Vec::new();
+    for (name, contents) in [("hosts.json", hosts_json), ("keys.json", keys_json)] {
+        let path = dir.join(name);
+        if let Err(e) = write_private_file(&path, &contents) {
+            for file in created {
+                let _ = std::fs::remove_file(file);
+            }
+            let _ = std::fs::remove_dir(dir);
+            return Err(format!("Cannot write {}: {e}", path.display()));
+        }
+        created.push(path);
+    }
+    Ok(format!(
+        "Exported {} hosts and {} keys to {}",
+        hosts.len(),
+        payload.ssh_keys.len(),
+        dir.display()
+    ))
+}
+
 async fn export_payload(store: &Store, group: String) -> Result<Payload, String> {
     store
         .query(move |db| {
@@ -349,6 +410,23 @@ impl State {
                     Message::IoPreviewed,
                 )
             }
+            IoKind::ExportHostsKeys => {
+                if path.is_empty() {
+                    form.error = Some("enter a new folder path".into());
+                    return Task::none();
+                }
+                form.busy = true;
+                Task::perform(
+                    async move {
+                        let payload = export_payload(&store, String::new()).await?;
+                        let dir = expand_home(&path);
+                        tokio::task::spawn_blocking(move || export_hosts_keys(&dir, payload))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    Message::IoDone,
+                )
+            }
             IoKind::ExportPlain => {
                 if path.is_empty() {
                     form.error = Some("enter a file path".into());
@@ -652,4 +730,52 @@ async fn import_key_files(
         return Err(msg);
     }
     Ok(msg)
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use secrecy::ExposeSecret;
+    use tern_io::bundle::{HostPassword, KeyEntry};
+    use tern_ssh::keys::{KeyKind, generate, unencrypted_pem};
+
+    #[test]
+    fn separate_files_include_password_and_unlocked_private_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("export");
+        let host = tern_core::Host::new("web", "web.example");
+        let pass = SecretString::from("sample key phrase");
+        let key = generate(KeyKind::Ed25519, "", Some(&pass)).unwrap();
+        let private = key.private_pem.expose_secret().to_owned();
+        let payload = Payload {
+            host_passwords: vec![HostPassword {
+                host_id: host.id,
+                password: "example password".into(),
+            }],
+            hosts: vec![host],
+            ssh_keys: vec![KeyEntry {
+                meta: SshKeyMeta {
+                    id: KeyId::new(),
+                    label: "web key".into(),
+                    key_type: key.key_type,
+                    fingerprint: key.fingerprint,
+                    public_key: key.public_key,
+                },
+                private_key: Some(private),
+                passphrase: Some(pass.expose_secret().to_owned()),
+            }],
+            ..Payload::default()
+        };
+        export_hosts_keys(&dir, payload).unwrap();
+        assert!(export_hosts_keys(&dir, Payload::default()).is_err());
+        let read = |name| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
+        };
+        let hosts = read("hosts.json");
+        assert_eq!(hosts[0]["hostname"], "web.example");
+        assert_eq!(hosts[0]["password"], "example password");
+        let keys = read("keys.json");
+        assert_eq!(keys[0]["passphrase"], "sample key phrase");
+        assert!(unencrypted_pem(keys[0]["private_key"].as_str().unwrap(), None).is_ok());
+    }
 }

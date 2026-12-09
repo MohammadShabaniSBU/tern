@@ -377,6 +377,21 @@ impl State {
             );
         }
 
+        if self.section == Section::Hosts
+            && self
+                .list()
+                .selected_item()
+                .and_then(|item| item.id.as_deref()?.parse().ok())
+                .is_some_and(|id| self.host_data.with_password.contains(&id))
+        {
+            head = head.push(action_button(
+                "Copy password",
+                "Shift+W",
+                ButtonKind::Secondary,
+                Action::CopyHostPassword,
+            ));
+        }
+
         container(
             iced::widget::scrollable(
                 column![head, space().height(SPACE_12), body].padding(SPACE_16),

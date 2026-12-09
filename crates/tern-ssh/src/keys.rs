@@ -104,6 +104,16 @@ fn describe(
     })
 }
 
+/// Serialize the stored SSH key without its passphrase protection for plaintext export.
+pub fn unencrypted_pem(text: &str, passphrase: Option<&str>) -> Result<String, KeyError> {
+    let key = russh::keys::decode_secret_key(text, passphrase)
+        .map_err(|e| KeyError::Invalid(e.to_string()))?;
+    let pem = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| KeyError::Invalid(e.to_string()))?;
+    Ok(pem.as_str().to_owned())
+}
+
 /// Generate a new key. `passphrase` encrypts the stored private key.
 pub fn generate(
     kind: KeyKind,

@@ -156,6 +156,7 @@ actions! {
     ImportKey    => "key.import",     "Import SSH key from file", List, ["i"], N;
     ExportBackup => "io.export_backup", "Export encrypted backup… (asks master password)", Vault, [], G;
     ImportBackup => "io.import_backup", "Import backup…", Vault, [], G;
+    ExportHostsKeys => "io.export_hosts_keys", "Export hosts and keys to plaintext files…", Vault, [], G;
     ExportPlain  => "io.export_plain", "Export plaintext JSON… (asks master password)", Vault, [], G;
     ImportSshConfig => "io.import_ssh_config", "Import hosts from ~/.ssh/config…", Vault, [], G;
     ImportSshKeys => "io.import_ssh_keys", "Import keys from ~/.ssh…", Vault, [], G;
@@ -166,6 +167,7 @@ actions! {
     CopyPublicKey => "key.copy_public", "Copy public key",     List, ["shift+y"], N;
     ToggleMark   => "list.mark",      "Mark/unmark for bulk actions", List, ["space"], N;
     BulkTag      => "host.tag",       "Add tags to marked hosts", List, ["shift+t"], N;
+    CopyHostPassword => "host.copy_password", "Copy saved host password", List, ["shift+w"], N;
     RevealStored => "host.reveal_password", "Reveal host password (asks master password)", List, ["shift+r"], N;
     ExportKey    => "key.export",     "Export private key to file (asks master password)", List, ["shift+e"], N;
     CopyPrivateKey => "key.copy_private", "Copy private key (asks master password; clipboard clears)", List, ["shift+c"], N;

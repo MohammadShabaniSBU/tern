@@ -58,6 +58,7 @@ impl Gate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SensitiveOp {
     RevealPassword(HostId),
+    CopyPassword(HostId),
     ExportKey(KeyId),
     CopyPrivateKey(KeyId),
     OpenIo(crate::io_form::IoKind),
@@ -84,6 +85,7 @@ impl ReauthPrompt {
     fn what(&self) -> &'static str {
         match self.then {
             SensitiveOp::RevealPassword(_) => "reveal a stored password",
+            SensitiveOp::CopyPassword(_) => "copy a stored host password",
             SensitiveOp::ExportKey(_) => "export a private key",
             SensitiveOp::CopyPrivateKey(_) => "copy a private key",
             SensitiveOp::OpenIo(_) => "export all your data",

@@ -16,6 +16,7 @@ use crate::theme::tokens::*;
 pub enum IoKind {
     ExportBackup,
     ImportBackup,
+    ExportHostsKeys,
     ExportPlain,
     ExportSshConfig,
     ImportSshConfig,
@@ -60,6 +61,7 @@ impl IoForm {
         let path = match kind {
             IoKind::ExportBackup => "~/tern-backup.tern",
             IoKind::ImportBackup => "~/tern-backup.tern",
+            IoKind::ExportHostsKeys => "~/tern-export",
             IoKind::ExportPlain => "~/tern-export.json",
             IoKind::ExportSshConfig => "~/tern-ssh-config",
             IoKind::ImportSshConfig => "~/.ssh/config",
@@ -90,6 +92,7 @@ impl IoForm {
         match self.kind {
             IoKind::ExportBackup => "Export encrypted backup",
             IoKind::ImportBackup => "Import backup",
+            IoKind::ExportHostsKeys => "Export hosts and keys to plaintext files",
             IoKind::ExportPlain => "Export plaintext JSON",
             IoKind::ExportSshConfig => "Export ssh_config snippet",
             IoKind::ImportSshConfig => "Import ~/.ssh/config",
@@ -234,6 +237,14 @@ pub fn view(form: &IoForm) -> Element<'_, Message> {
         }
         (None, kind) => {
             match kind {
+                IoKind::ExportHostsKeys => {
+                    body = body.push(field(
+                        "New folder",
+                        input("destination folder", &form.path, Message::IoPath)
+                            .id(PATH_ID)
+                            .into(),
+                    ));
+                }
                 IoKind::AutoBackup => {
                     body = body.push(
                         text("Enter the backup password to write today's scheduled backup.")
@@ -308,6 +319,9 @@ pub fn view(form: &IoForm) -> Element<'_, Message> {
                 }
             }
             hint = match kind {
+                IoKind::ExportHostsKeys => {
+                    "Creates hosts.json and keys.json with saved passwords, unencrypted private keys and passphrases."
+                }
                 IoKind::ExportBackup => {
                     "The backup password is separate from your master password."
                 }

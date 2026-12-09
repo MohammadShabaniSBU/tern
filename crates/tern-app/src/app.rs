@@ -276,6 +276,7 @@ pub enum Message {
     ReauthPassword(Sensitive),
     ReauthSubmit,
     ReauthDone(Result<(), AuthFailure>),
+    PasswordForClipboard(u64, Result<Option<Sensitive>, String>),
     PasswordRevealed(Result<Option<Sensitive>, String>),
     PrivateKeyFetched(Result<Sensitive, String>),
     PromptChanged(String),
@@ -639,6 +640,14 @@ impl State {
                 }
                 iced::widget::operation::focus(reauth::REAUTH_ID)
             }
+            Message::PasswordForClipboard(token, _)
+                if token != self.clip_token || self.screen != Screen::Main =>
+            {
+                Task::none()
+            }
+            Message::PasswordForClipboard(_, Ok(Some(pw))) => {
+                self.copy_secret(pw.as_str().to_owned(), "Copied host password")
+            }
             Message::PasswordRevealed(Ok(Some(pw))) => {
                 if let Some((id, _)) = &self.revealed {
                     let id = id.clone();
@@ -646,7 +655,7 @@ impl State {
                 }
                 Task::none()
             }
-            Message::PasswordRevealed(Ok(None)) => {
+            Message::PasswordForClipboard(_, Ok(None)) | Message::PasswordRevealed(Ok(None)) => {
                 self.revealed = None;
                 self.toast(ToastKind::Info, "This host has no stored password");
                 Task::none()
@@ -659,9 +668,9 @@ impl State {
                 self.toast(ToastKind::Error, "Could not read the private key");
                 Task::none()
             }
-            Message::PasswordRevealed(Err(e)) => {
+            Message::PasswordForClipboard(_, Err(e)) | Message::PasswordRevealed(Err(e)) => {
                 self.revealed = None;
-                tracing::error!(error = %e, "could not reveal password");
+                tracing::error!(error = %e, "could not read password");
                 self.toast(ToastKind::Error, "Could not read the password");
                 Task::none()
             }
@@ -1051,13 +1060,16 @@ impl State {
                     Message::GroupsChanged,
                 )
             }
-            Action::RevealStored if self.section == Section::Hosts => {
+            Action::RevealStored | Action::CopyHostPassword if self.section == Section::Hosts => {
                 let id = self
                     .list()
                     .selected_item()
                     .and_then(|i| i.id.as_deref())
                     .and_then(|id| id.parse().ok());
                 match id {
+                    Some(id) if action == Action::CopyHostPassword => {
+                        self.request_sensitive(SensitiveOp::CopyPassword(id))
+                    }
                     Some(id) => self.request_sensitive(SensitiveOp::RevealPassword(id)),
                     None => Task::none(),
                 }
@@ -1084,7 +1096,10 @@ impl State {
                     None => Task::none(),
                 }
             }
-            Action::RevealStored | Action::ExportKey | Action::CopyPrivateKey => Task::none(),
+            Action::RevealStored
+            | Action::CopyHostPassword
+            | Action::ExportKey
+            | Action::CopyPrivateKey => Task::none(),
             Action::ToggleMark | Action::BulkTag | Action::Duplicate => Task::none(),
             Action::Add if self.section == Section::Keys => {
                 self.open_key_form(KeyForm::new(KeyMode::Add))
@@ -1131,6 +1146,9 @@ impl State {
             Action::CopyFile => self.open_sftp(),
             Action::ExportBackup => {
                 self.request_sensitive(SensitiveOp::OpenIo(IoKind::ExportBackup))
+            }
+            Action::ExportHostsKeys => {
+                self.request_sensitive(SensitiveOp::OpenIo(IoKind::ExportHostsKeys))
             }
             Action::ExportPlain => self.request_sensitive(SensitiveOp::OpenIo(IoKind::ExportPlain)),
             Action::ImportBackup => self.open_io(IoKind::ImportBackup),
@@ -1425,6 +1443,7 @@ impl State {
             }
             Action::PaletteRun => self.run_palette_selection(),
             Action::LockVault => {
+                self.clip_token += 1;
                 if !self.autolock.keep_sessions {
                     self.stop_all_tunnels();
                     self.close_all_tabs();
@@ -2412,10 +2431,14 @@ impl State {
 
     fn run_sensitive(&mut self, op: SensitiveOp) -> Task<Message> {
         match op {
-            SensitiveOp::RevealPassword(id) => {
+            SensitiveOp::RevealPassword(id) | SensitiveOp::CopyPassword(id) => {
+                let copy = matches!(op, SensitiveOp::CopyPassword(_));
+                let token = self.clip_token;
                 // Placeholder until the password arrives; the detail pane shows it only for
                 // this host and it is dropped on Esc, lock, or selecting another row.
-                self.revealed = Some((id.to_string(), Sensitive::default()));
+                if !copy {
+                    self.revealed = Some((id.to_string(), Sensitive::default()));
+                }
                 let store = self.store.clone();
                 Task::perform(
                     async move {
@@ -2431,7 +2454,13 @@ impl State {
                             })
                             .map_err(|e| e.to_string())
                     },
-                    Message::PasswordRevealed,
+                    move |result| {
+                        if copy {
+                            Message::PasswordForClipboard(token, result)
+                        } else {
+                            Message::PasswordRevealed(result)
+                        }
+                    },
                 )
             }
             SensitiveOp::CopyPrivateKey(id) => {
@@ -3308,7 +3337,13 @@ fn write_private_file(path: &std::path::Path, contents: &str) -> std::io::Result
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)?.write_all(contents.as_bytes())
+    let mut file = opts.open(path)?;
+    if let Err(error) = file.write_all(contents.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// `~/` -> home directory; anything else unchanged.
@@ -3394,6 +3429,31 @@ mod tests {
         let mut s = state();
         s.screen = Screen::Main;
         s
+    }
+
+    #[test]
+    fn copying_a_saved_password_uses_reauth_and_discards_results_after_lock() {
+        let mut s = main_state();
+        let host = tern_core::Host::new("prod", "example.com");
+        let id = host.id;
+        let _ = s.update(Message::HostsLoaded(Ok(HostsData {
+            hosts: vec![host],
+            with_password: [id].into_iter().collect(),
+            ..HostsData::default()
+        })));
+        let _ = s.dispatch(Action::CopyHostPassword);
+        assert_eq!(
+            s.reauth.as_ref().map(|p| &p.then),
+            Some(&SensitiveOp::CopyPassword(id))
+        );
+        let token = s.clip_token;
+        let _ = s.dispatch(Action::LockVault);
+        let _ = s.update(Message::PasswordForClipboard(
+            token,
+            Ok(Some(Sensitive::new("test".into()))),
+        ));
+        assert!(!s.secret_on_clipboard);
+        assert!(s.revealed.is_none());
     }
 
     #[test]
